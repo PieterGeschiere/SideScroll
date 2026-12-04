@@ -180,6 +180,14 @@ function createWindow() {
   } else {
     ses.setPreloads(PRELOADS);
   }
+  // Real iPhone Safari never sends Chromium Sec-CH-UA headers; sending Windows/Chromium
+  // client hints alongside an iPhone UA triggers anti-bot login rejections on Instagram.
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    for (const k of Object.keys(details.requestHeaders)) {
+      if (k.toLowerCase().startsWith('sec-ch-ua')) delete details.requestHeaders[k];
+    }
+    callback({ requestHeaders: details.requestHeaders });
+  });
 
   win = new BrowserWindow({
     ...cfg.WINDOW,

@@ -6,7 +6,7 @@ const { createVideoMode } = require('../lib/video-mode');
 const { buildEnterScript, EXIT_JS } = require('../lib/page-core');
 
 test('isAllowedUrl accepts site and sign-in domains and subdomains', () => {
-  for (const u of ['https://m.youtube.com/', 'https://www.instagram.com/reels/', 'https://accounts.google.com/x', 'http://tiktok.com'])
+  for (const u of ['https://m.youtube.com/', 'https://www.instagram.com/reels/', 'https://accounts.google.com/x', 'https://www.fbsbx.com/captcha', 'https://www.recaptcha.net/recaptcha/api2/anchor', 'http://tiktok.com'])
     assert.ok(cfg.isAllowedUrl(u), u);
 });
 
