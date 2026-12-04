@@ -180,11 +180,14 @@ function createWindow() {
   } else {
     ses.setPreloads(PRELOADS);
   }
-  // Real iPhone Safari never sends Chromium Sec-CH-UA headers; sending Windows/Chromium
-  // client hints alongside an iPhone UA triggers anti-bot login rejections on Instagram.
+  // Real iPhone Safari never sends Chromium Sec-CH-UA headers; only strip them when
+  // spoofing the iPhone UA so the desktop Chrome-UA login window keeps authentic headers.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
-    for (const k of Object.keys(details.requestHeaders)) {
-      if (k.toLowerCase().startsWith('sec-ch-ua')) delete details.requestHeaders[k];
+    const ua = details.requestHeaders['User-Agent'] || details.requestHeaders['user-agent'] || '';
+    if (ua.includes('iPhone')) {
+      for (const k of Object.keys(details.requestHeaders)) {
+        if (k.toLowerCase().startsWith('sec-ch-ua')) delete details.requestHeaders[k];
+      }
     }
     callback({ requestHeaders: details.requestHeaders });
   });
@@ -207,6 +210,9 @@ function createWindow() {
     vm.fit(false);
     layout();
   });
+  win.on('closed', () => {
+    if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
+  });
 }
 
 // ---- IPC from the rail -------------------------------------------------------
@@ -219,15 +225,49 @@ ipcMain.on('close-window', () => win && win.close());
 ipcMain.on('rail-expand', (_e, on) => rail.setExpanded(on));
 ipcMain.on('drag-start', () => rail.startDrag());
 ipcMain.on('drag-end', () => rail.endDrag());
-// Instagram shows Reels to guests, so there is no login prompt to reach on its own;
-// the rail's sign-in button goes straight to the active site's login page.
+// Open sign-in in a normal-sized window with a real Chrome UA (sharing the same
+// session partition). Spoofing iPhone Safari on Windows triggers Instagram/reCAPTCHA
+// bot rejections, and reCAPTCHA/2FA prompts do not fit in the tiny 190x340 mini-window.
+let loginWin = null;
+function openLoginWindow(site, view) {
+  if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
+  const ses = session.fromPartition(cfg.PARTITION);
+  const chromeUA = ses.getUserAgent()
+    .replace(/\s*Electron\/\S+/i, '')
+    .replace(/\s*sidescroll\/\S+/i, '');
+  const lw = new BrowserWindow({
+    width: 440,
+    height: 640,
+    title: `Sign in - ${site.name}`,
+    autoHideMenuBar: true,
+    backgroundColor: '#111111',
+    webPreferences: {
+      partition: cfg.PARTITION,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  loginWin = lw;
+  const wc = lw.webContents;
+  wc.setUserAgent(chromeUA);
+  guardNavigation(wc, `${site.name}:login`, (url) => wc.loadURL(url, { userAgent: chromeUA }));
+  wc.loadURL(site.login, { userAgent: chromeUA });
+  lw.on('closed', () => {
+    if (loginWin === lw) loginWin = null;
+    if (win && !win.isDestroyed() && view && !view.webContents.isDestroyed()) {
+      if (vm.isActive()) vm.exit();
+      vm.setSuppressed(false);
+      loadUrl(view.webContents, site.home);
+    }
+  });
+}
+
 ipcMain.on('open-login', () => {
   const view = views[activeName];
   const site = sites.byName[activeName];
   if (!view || !site) return;
-  vm.setSuppressed(true);
-  if (vm.isActive()) vm.exit();
-  loadUrl(view.webContents, site.login);
+  openLoginWindow(site, view);
 });
 
 // Site-specific main-process hooks (e.g. YouTube's 'swipe' request).
