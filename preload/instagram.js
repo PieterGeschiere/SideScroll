@@ -43,6 +43,8 @@
   // fractional (e.g. 656.4px) while clientHeight is a whole number, so fixed steps drift
   // about 1px per reel until a sliver of the previous reel shows.
   let last = 0;
+  let bottomHitAt = 0;
+  let bottomScrollH = 0;
   const visibleArea = (r) =>
     Math.max(0, Math.min(innerHeight, r.bottom) - Math.max(0, r.top)) *
     Math.max(0, Math.min(innerWidth, r.right) - Math.max(0, r.left));
@@ -76,12 +78,29 @@
         targetTop = t;
       }
     }
-    // End of the loaded reels: Instagram does not fetch more here, so you would get stuck.
-    // Restart the feed (fresh reels); resume() skips reel 0 only if it repeats the last reel.
+    // Logged-in Reels virtualises/lazy-loads batches as you scroll; only fall back to
+    // reloadFeed() if we are genuinely stuck at the bottom with no new reels loading
+    // (the logged-out 8-reel cap).
     if (dir > 0 && !target) {
-      if (mayReload('end', RELOAD_GAP_END)) reloadFeed(cur.currentSrc || cur.src || '');
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 20;
+      if (!atBottom) {
+        bottomHitAt = 0;
+        scroller.scrollBy({ top: scroller.clientHeight, behavior: 'smooth' });
+        return;
+      }
+      if (!bottomHitAt || scroller.scrollHeight > bottomScrollH + 20) {
+        bottomHitAt = now;
+        bottomScrollH = scroller.scrollHeight;
+        scroller.scrollBy({ top: scroller.clientHeight, behavior: 'smooth' });
+        return;
+      }
+      if (now - bottomHitAt >= 2500 && mayReload('end', RELOAD_GAP_END)) {
+        bottomHitAt = 0;
+        reloadFeed(cur.currentSrc || cur.src || '');
+      }
       return;
     }
+    bottomHitAt = 0;
     // Line the target up with the top of the feed (exact, so nothing accumulates).
     const delta = target ? targetTop - scroller.getBoundingClientRect().top : dir * scroller.clientHeight;
     scroller.scrollBy({ top: delta, behavior: 'smooth' });
