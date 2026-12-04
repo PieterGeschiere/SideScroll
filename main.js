@@ -1,6 +1,7 @@
 // SideScroll: entry point and wiring only. Site-specific code lives in sites/ and
 // preload/<site>.js; shared machinery lives in lib/. See CLAUDE.md.
 const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const cfg = require('./lib/config');
 const { createRail } = require('./lib/rail');
@@ -9,6 +10,16 @@ const { guardNavigation } = require('./lib/navigation-guard');
 const { attachShortcuts } = require('./lib/shortcuts');
 const { PAUSE_ALL_JS } = require('./lib/page-core');
 const sites = require('./sites');
+
+if (process.env.SS_LOG) {
+  const logFile = process.env.SS_LOG;
+  try { fs.writeFileSync(logFile, ''); } catch { /* ignore */ }
+  const origLog = console.log.bind(console);
+  console.log = (...args) => {
+    origLog(...args);
+    try { fs.appendFileSync(logFile, new Date().toISOString() + ' ' + args.join(' ') + '\n'); } catch { /* ignore */ }
+  };
+}
 
 // Hardware media keys (play/pause/next/prev) -> Chromium's media session handling.
 app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
@@ -252,6 +263,19 @@ function openLoginWindow(site, view) {
   const wc = lw.webContents;
   wc.setUserAgent(chromeUA);
   guardNavigation(wc, `${site.name}:login`, (url) => wc.loadURL(url, { userAgent: chromeUA }));
+  const checkLoginDone = (url) => {
+    if (!lw.isDestroyed() && cfg.isLoginDoneUrl(site, url)) lw.close();
+  };
+  wc.on('did-navigate', (_e, url) => {
+    console.log(`[${site.name}:login] navigated:`, url);
+    checkLoginDone(url);
+  });
+  wc.on('did-navigate-in-page', (_e, url, isMain) => {
+    if (isMain) checkLoginDone(url);
+  });
+  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (isMainFrame && code !== -3) console.log(`[${site.name}:login] LOAD FAILED`, code, desc, url);
+  });
   wc.loadURL(site.login, { userAgent: chromeUA });
   lw.on('closed', () => {
     if (loginWin === lw) loginWin = null;

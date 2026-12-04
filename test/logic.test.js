@@ -21,6 +21,22 @@ test('hostMatches is exact or subdomain only', () => {
   assert.ok(!cfg.hostMatches('evilinstagram.com', 'instagram.com'));
 });
 
+test('isLoginDoneUrl detects return to site after login/2FA/onetap', () => {
+  const ig = sites.byName.instagram;
+  const yt = sites.byName.youtube;
+  const tt = sites.byName.tiktok;
+  assert.ok(!cfg.isLoginDoneUrl(ig, 'https://www.instagram.com/accounts/login/'));
+  assert.ok(!cfg.isLoginDoneUrl(ig, 'https://www.instagram.com/accounts/onetap/?lsrc=ci'));
+  assert.ok(!cfg.isLoginDoneUrl(ig, 'https://www.instagram.com/challenge/123/'));
+  assert.ok(!cfg.isLoginDoneUrl(ig, 'https://www.facebook.com/login.php'));
+  assert.ok(cfg.isLoginDoneUrl(ig, 'https://www.instagram.com/'));
+  assert.ok(!cfg.isLoginDoneUrl(yt, 'https://accounts.google.com/v3/signin/identifier'));
+  assert.ok(!cfg.isLoginDoneUrl(yt, 'https://accounts.youtube.com/accounts/SetSID'));
+  assert.ok(cfg.isLoginDoneUrl(yt, 'https://m.youtube.com/'));
+  assert.ok(!cfg.isLoginDoneUrl(tt, 'https://www.tiktok.com/login'));
+  assert.ok(cfg.isLoginDoneUrl(tt, 'https://www.tiktok.com/foryou'));
+});
+
 test('site classify', () => {
   const u = (s) => new URL(s);
   assert.deepStrictEqual(sites.byName.youtube.classify(u('https://m.youtube.com/watch?v=1')), { video: true });
