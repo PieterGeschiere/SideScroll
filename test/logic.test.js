@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const cfg = require('../lib/config');
 const sites = require('../sites');
 const { createVideoMode } = require('../lib/video-mode');
-const { buildEnterScript } = require('../lib/page-core');
+const { buildEnterScript, EXIT_JS } = require('../lib/page-core');
 
 test('isAllowedUrl accepts site and sign-in domains and subdomains', () => {
   for (const u of ['https://m.youtube.com/', 'https://www.instagram.com/reels/', 'https://accounts.google.com/x', 'http://tiktok.com'])
@@ -75,4 +75,76 @@ test('video-mode ignores overlapping enter() calls', async () => {
   await Promise.all([vm.enter(), vm.enter()]);
   assert.strictEqual(calls.enter, 1);
   vm.exit();
+});
+
+test('video-mode cleans up if view switches while enter() is awaiting', async () => {
+  const scripts = [];
+  const win = {
+    getContentSize: () => [190, 340],
+    setContentSize: () => {},
+    getBounds: () => ({ x: 0, y: 0, width: 190, height: 340 }),
+    setBounds: () => {},
+    setMinimumSize: () => {},
+  };
+  const viewA = {
+    webContents: {
+      executeJavaScript: async (src) => {
+        scripts.push(src);
+        if (scripts.length === 1) await new Promise((r) => setTimeout(r, 25));
+        return { ok: true, ar: 1 };
+      },
+    },
+  };
+  const viewB = { webContents: { executeJavaScript: async () => ({ ok: true, ar: 1 }) } };
+  let currentView = viewA;
+  const ctx = {
+    getWin: () => win,
+    getView: () => currentView,
+    getSite: () => ({ videoStrategy: '', lockAspect: true }),
+    railSend() {},
+    layout() {},
+  };
+  const vm = createVideoMode(ctx);
+  const p = vm.enter();
+  currentView = viewB;
+  await p;
+  assert.ok(!vm.isActive(), 'should not activate after view switched');
+  assert.strictEqual(scripts.length, 2, 'should run EXIT_JS on original view');
+});
+
+test('video-mode exit runs EXIT_JS on the view that entered', async () => {
+  const exited = [];
+  const win = {
+    getContentSize: () => [190, 340],
+    setContentSize: () => {},
+    getBounds: () => ({ x: 0, y: 0, width: 190, height: 340 }),
+    setBounds: () => {},
+    setMinimumSize: () => {},
+  };
+  const viewA = {
+    webContents: {
+      executeJavaScript: async (src) => {
+        if (src === EXIT_JS) exited.push('A');
+        return { ok: true, ar: 0 };
+      },
+    },
+  };
+  const viewB = {
+    webContents: {
+      executeJavaScript: async () => { exited.push('B'); },
+    },
+  };
+  let currentView = viewA;
+  const ctx = {
+    getWin: () => win,
+    getView: () => currentView,
+    getSite: () => ({ videoStrategy: '', lockAspect: false }),
+    railSend() {},
+    layout() {},
+  };
+  const vm = createVideoMode(ctx);
+  await vm.enter();
+  currentView = viewB;
+  vm.exit();
+  assert.deepStrictEqual(exited, ['A']);
 });

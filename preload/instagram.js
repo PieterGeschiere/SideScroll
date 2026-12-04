@@ -2,7 +2,7 @@
 (function () {
   // Timings (ms)
   const STEP_COOLDOWN = 600; // ignore steps closer together than this
-  const RELOAD_GAP_END = 20000; // min gap between end-of-feed reloads
+  const RELOAD_GAP_END = 4000; // min gap between end-of-feed reloads
   const RELOAD_GAP_RESIZE = 8000; // min gap between resize reloads
   const RESIZE_SETTLE = 700; // wait for a resize to stop before reloading
   const RESIZE_ARM_DELAY = 4000; // ignore resizes while the app applies page zoom
@@ -26,10 +26,11 @@
     } catch (e) { /* sessionStorage blocked: skip the rate limit */ }
     return true;
   }
-  function reloadFeed(advance) {
+  function reloadFeed(lastSrc) {
     try {
       sessionStorage.setItem('__sv_goreels', '1');
-      if (advance) sessionStorage.setItem('__sv_adv', '1');
+      if (lastSrc) sessionStorage.setItem('__sv_last_src', lastSrc);
+      else sessionStorage.removeItem('__sv_last_src');
     } catch (e) { /* sessionStorage blocked: reload without the flags */ }
     location.href = location.origin + '/';
   }
@@ -61,7 +62,11 @@
       const o = getComputedStyle(e).overflowY;
       if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight + 5) { scroller = e; break; }
     }
-    if (!scroller) return;
+    if (!scroller) {
+      // Single-reel page (/reel/<id>/) has no feed scroller: scrolling down opens /reels/.
+      if (dir > 0 && mayReload('end', RELOAD_GAP_END)) reloadFeed(cur.currentSrc || cur.src || '');
+      return;
+    }
     const curTop = cur.getBoundingClientRect().top;
     let target = null, targetTop = 0;
     for (const v of vids) {
@@ -72,9 +77,9 @@
       }
     }
     // End of the loaded reels: Instagram does not fetch more here, so you would get stuck.
-    // Restart the feed (fresh reels) and step forward once it is back.
+    // Restart the feed (fresh reels); resume() skips reel 0 only if it repeats the last reel.
     if (dir > 0 && !target) {
-      if (mayReload('end', RELOAD_GAP_END)) reloadFeed(true);
+      if (mayReload('end', RELOAD_GAP_END)) reloadFeed(cur.currentSrc || cur.src || '');
       return;
     }
     // Line the target up with the top of the feed (exact, so nothing accumulates).
@@ -82,15 +87,15 @@
     scroller.scrollBy({ top: delta, behavior: 'smooth' });
   }
 
-  // After reloadFeed(): we are on the home page. Tap the Reels tab, then (end-of-feed
-  // case) continue to the next reel once the new feed is up.
+  // After reloadFeed(): we are on the home page. Tap the Reels tab, and only step past
+  // reel 0 if the fresh batch started with the exact same reel we just left.
   (function resume() {
-    let goReels = false, adv = false;
+    let goReels = false, lastSrc = '';
     try {
       goReels = sessionStorage.getItem('__sv_goreels') === '1';
-      adv = sessionStorage.getItem('__sv_adv') === '1';
+      lastSrc = sessionStorage.getItem('__sv_last_src') || '';
       sessionStorage.removeItem('__sv_goreels');
-      sessionStorage.removeItem('__sv_adv');
+      sessionStorage.removeItem('__sv_last_src');
     } catch (e) { /* sessionStorage blocked: nothing to resume */ }
     if (!goReels) return;
     let tries = 0, clicked = false, stepped = false;
@@ -102,12 +107,16 @@
         return;
       }
       if (onReels()) {
-        if (!adv) return clearInterval(t);
-        if (!stepped && document.querySelectorAll('video').length >= 2) {
+        if (!lastSrc) return clearInterval(t);
+        const vids = document.querySelectorAll('video');
+        if (!stepped && vids.length >= 2) {
           stepped = true;
           clearInterval(t);
-          last = 0;
-          setTimeout(() => step(1), AFTER_RELOAD_STEP_DELAY); // let autoplay / video-only mode settle first
+          const firstSrc = vids[0].currentSrc || vids[0].src || '';
+          if (firstSrc && firstSrc === lastSrc) {
+            last = 0;
+            setTimeout(() => step(1), AFTER_RELOAD_STEP_DELAY);
+          }
         }
       }
     }, 300);
@@ -122,16 +131,18 @@
   let lastW = innerWidth, lastH = innerHeight, resizeTimer = 0;
   const armedAt = Date.now() + RESIZE_ARM_DELAY;
   window.addEventListener('resize', () => {
-    if (Date.now() < armedAt) {
+    if (Date.now() < armedAt || !onReels()) {
       lastW = innerWidth;
       lastH = innerHeight;
       return;
     }
-    if (!onReels()) return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      if (innerWidth <= 0 || innerHeight <= 0) return;
       if (Math.abs(innerWidth - lastW) < 4 && Math.abs(innerHeight - lastH) < 4) return;
-      if (mayReload('resize', RELOAD_GAP_RESIZE)) reloadFeed(false);
+      lastW = innerWidth;
+      lastH = innerHeight;
+      if (mayReload('resize', RELOAD_GAP_RESIZE)) reloadFeed('');
     }, RESIZE_SETTLE);
   });
 
@@ -156,19 +167,27 @@
   setInterval(hideWall, 400);
 
   // ---- Cookie consent --------------------------------------------------------------------
-  // After you press Log in, Instagram covers the form with a cookie dialog ("Allow the use
-  // of cookies from Instagram in this browser?") whose buttons are scrolled out of reach in a
-  // tiny window, so login looks dead. Accept all cookies (the FIRST button; the second one
-  // declines the optional ones). Recognised by the word "cookie" and two buttons, not by
-  // language.
+  // Instagram shows a GDPR cookie dialog over the login form whose scrollable body also
+  // contains "Learn more" links and accordion buttons. The two consent actions ("Allow all
+  // cookies" and "Decline optional cookies") are the sticky <button>s at the bottom of the
+  // dialog (the last two <button> elements). Pick the first of those two ("Allow all")
+  // without relying on language.
   function dismissCookieDialog() {
     for (const d of document.querySelectorAll('[role=dialog]')) {
       if (d.getAttribute('data-sv-cookie')) continue;
       if (!/cookie/i.test(d.innerText || '')) continue;
-      const buttons = [...d.querySelectorAll('button, [role=button]')].filter((b) => b.getBoundingClientRect().width > 0);
+      const buttons = [...d.querySelectorAll('button')].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 40 && r.height > 20;
+      });
       if (buttons.length < 2) continue;
+      const inView = buttons.filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.top >= 0 && r.top < innerHeight;
+      });
+      const allowBtn = inView.length >= 2 ? inView[0] : buttons[buttons.length - 2];
       d.setAttribute('data-sv-cookie', '1');
-      buttons[0].click(); // "Allow all cookies"
+      allowBtn.click(); // "Allow all cookies"
     }
   }
   setInterval(dismissCookieDialog, 500);

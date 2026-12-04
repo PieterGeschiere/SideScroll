@@ -30,11 +30,25 @@ let volume = 1;
 
 const loadUrl = (wc, url) => wc.loadURL(url, { userAgent: cfg.IPHONE_UA });
 
+function classifyViewUrl(site, url) {
+  if (!site || !url) return null;
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!cfg.hostMatches(u.hostname, site.hostSuffix)) return null; // e.g. a sign-in provider page
+  return site.classify(u);
+}
+
 const rail = createRail(() => win);
 const vm = createVideoMode({
   getWin: () => win,
   getView: () => views[activeName],
   getSite: () => sites.byName[activeName],
+  isVideoPage: (view) => {
+    const entry = Object.entries(views).find(([, v]) => v === view);
+    if (!entry) return false;
+    const c = classifyViewUrl(sites.byName[entry[0]], view.webContents.getURL());
+    return !!(c && c.video);
+  },
   railSend: rail.send,
   layout,
 });
@@ -108,10 +122,7 @@ function createView(name) {
   // ---- Per-site page handling (the site module decides what a page means) ---
   const onPage = (url) => {
     if (views[activeName] !== view) return;
-    let u;
-    try { u = new URL(url); } catch { return; }
-    if (!cfg.hostMatches(u.hostname, site.hostSuffix)) return; // e.g. a sign-in provider page
-    const c = site.classify(u);
+    const c = classifyViewUrl(site, url);
     if (!c) return; // this site has no automatic video-only mode
     if (c.video) {
       if (!vm.isActive() && !vm.isSuppressed()) vm.autoEnter(view);
@@ -120,6 +131,7 @@ function createView(name) {
       if (vm.isActive()) vm.exit(); // don't leave a blank hidden page
     }
   };
+  view._onPage = onPage;
   wc.on('did-navigate-in-page', (_e, url, isMain) => isMain && onPage(url));
   wc.on('did-finish-load', () => onPage(wc.getURL()));
   // A full page load wipes the injected video-mode script, so leave the mode.
@@ -145,6 +157,8 @@ function switchTo(name) {
   }
   // Video-only mode belongs to one site's page: leave it (in the old view) before switching.
   if (vm.isActive()) vm.exit();
+  vm.setSuppressed(false);
+  const existing = !!views[name];
   const view = views[name] || createView(name);
   // Only the visible site may make sound: pause + mute the others.
   for (const [n, v] of Object.entries(views)) {
@@ -156,10 +170,16 @@ function switchTo(name) {
   win.contentView.addChildView(view); // bring the active view to the top
   activeName = name;
   rail.send('active-changed', name);
+  if (existing && view._onPage) view._onPage(view.webContents.getURL());
 }
 
 function createWindow() {
-  session.fromPartition(cfg.PARTITION).setPreloads(PRELOADS);
+  const ses = session.fromPartition(cfg.PARTITION);
+  if (typeof ses.registerPreloadScript === 'function') {
+    for (const filePath of PRELOADS) ses.registerPreloadScript({ type: 'frame', filePath });
+  } else {
+    ses.setPreloads(PRELOADS);
+  }
 
   win = new BrowserWindow({
     ...cfg.WINDOW,

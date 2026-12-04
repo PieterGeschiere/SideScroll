@@ -47,5 +47,10 @@ grip.addEventListener('pointerup', endDrag);
 grip.addEventListener('pointercancel', endDrag);
 window.addEventListener('blur', endDrag);
 
-vol.addEventListener('pointerdown', () => (busy = true));
-vol.addEventListener('pointerup', () => (busy = false));
+vol.addEventListener('pointerdown', (e) => {
+  busy = true;
+  vol.setPointerCapture(e.pointerId);
+});
+const endVol = () => (busy = false);
+vol.addEventListener('pointerup', endVol);
+vol.addEventListener('pointercancel', endVol);
